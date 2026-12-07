@@ -76,6 +76,18 @@ Autonomous Driving*，[arXiv:2503.17948](https://arxiv.org/abs/2503.17948)。
     python train.py --model.phase 2 --name phase2 --train.epochs 10 --train.batch_size 1
     # 阶段2 默认走真 LSS（软深度 lift-splat）；要对比旧地面平面 IPM 加 --model.bev_source ipm
 
+### 3.4 阶段2 + 语义分割头（识别车辆 / 行人 / 两轮）
+
+在 LSS 风险头旁并联一个 BEV 语义分割头（默认关闭，用 --model.sem_classes 开启）：
+
+    python train.py --model.phase 2 --model.sem_classes 3 --train.sem_weight 1.0 --train.epochs 14 --name sem
+    # 输出: checkpoints/best_sem.pt（风险 3 通道 + 语义 N 通道，双任务联合训练）
+    # 语义类映射: car/bus/truck/trailer -> vehicle(0); pedestrian -> pedestrian(1); bicycle/motorcycle -> two_wheel(2)
+
+- 语义 GT 由 annotations 的 boxes/cats 直接栅格化到 BEV（rasterize_sem），无需额外标注；
+- 损失 = 风险 BCE（加权 1.0/1.5/1.0）+ sem_weight * 语义 BCE（训练前扫描训练集算逐类 pos_weight，
+  解决车辆/行人/两轮样本不均衡），评估输出逐类语义 IoU 与 mIoU；
+
 ## 4. 伪标签规格（不依赖官方 RiskOcc4D 标注）
 
 全部由 nuScenes 自带标注 / 合成世界真值生成（论文思想一致的伪标签）：
@@ -116,6 +128,16 @@ Autonomous Driving*，[arXiv:2503.17948](https://arxiv.org/abs/2503.17948)。
 去掉 Bi-Mamba2 / TQC / 多帧 Transformer；用标定一次性预计算 lift-splat 的
 scatter 表（valid 索引 / cell 索引 / 每格计数），训练时零额外开销。
 旧地面平面 IPM 作为可选项保留：--model.bev_source ipm。
+
+### 阶段2.5：BEV 语义分割头（可选的并联多任务头）
+
+开启 --model.sem_classes 3 后，解码器输出并联两路：
+
+    camera images --LSS--> BEV 特征 --> [ 风险 U-Net  -> 3 通道风险 logits ]
+                                        [ 语义头(2 层) -> N 通道语义 logits ]
+
+语义头在（车/人/两轮）BEV 掩码上做逐像素二分类的 BCE（另算逐类 IoU 指标），
+与风险头共享 lift-splat 的 BEV 特征，几乎不增加训练成本（+~74K 参数）。
 
 ### 阶段3：风险感知采样轨迹规划
 
@@ -213,7 +235,8 @@ python web_app.py --checkpoint <任意阶段2.pt>          # 指定 checkpoint
 
 - **左栏**：数据集样本（场景 + 帧滑块 + 逐帧播放），或本地上传图片 / 视频（视频每 ~0.13s 抽一帧送后端，近似实时）；
 - **中栏**：LSS 处理后的鸟瞰图 —— 编码器 41 档软深度概率按 scatter 表加权聚合的 BEV 平均深度图（近蓝远红，黑格 = 无相机投影点）；
-- **右栏**：处理后鸟瞰图 —— 三通道风险（静态/动态/地图）逐点取最大后的融合预测图（白 = 安全、黑 = 危险，按 2%~98% 分位拉伸增强对比），附 GT 缩略图与预测均值 / 峰值 / BEV 深度覆盖 / 耗时。
+- **右栏**：处理后鸟瞰图 —— 三通道风险（静态/动态/地图）逐点取最大后的融合预测图（白 = 安全、黑 = 危险，按 2%~98% 分位拉伸增强对比），附 GT 缩略图与预测均值 / 峰值 / BEV 深度覆盖 / 耗时；
+- **语义分割（加载了带语义头的 checkpoint 时出现）**：右栏下方另显示 BEV 语义概率图（红 = 车辆、绿 = 行人、黄 = 两轮），并附 GT 语义缩略图与逐类 IoU（车 / 人 / 轮）。
 
 接口：`GET /api/scenes`；`POST /api/process {"scene","tok"}`；`POST /api/upload {"image": base64 JPEG}`（任意上传帧按第一个合成场景的 CAM_FRONT 标定近似演示，仅体现管线流程）。数据集样本单帧约 380ms（首帧含模型加载），上传帧约 75ms。
 
