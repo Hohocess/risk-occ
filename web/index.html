@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>riskocc_lite · LSS 鸟瞰图可视化</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: #101418; color: #e6e8ea; }
+  header { padding: 10px 18px; background: #171c22; border-bottom: 1px solid #2a323c; }
+  header h1 { font-size: 16px; font-weight: 600; }
+  header span { color: #7fd0a0; font-size: 12px; margin-left: 10px; }
+  .layout { display: grid; grid-template-columns: 300px 1fr 1fr; gap: 12px; padding: 12px; height: calc(100vh - 90px); }
+  .panel { background: #171c22; border: 1px solid #2a323c; border-radius: 10px; overflow: auto; padding: 14px; }
+  .panel h2 { font-size: 13px; color: #9fb2c6; margin-bottom: 10px; font-weight: 600; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tab { flex: 1; padding: 7px 0; text-align: center; border-radius: 7px; cursor: pointer; font-size: 12px;
+         background: #1f2730; color: #9fb2c6; border: 1px solid #2a323c; }
+  .tab.on { background: #24404f; color: #7fd0e6; border-color: #3a6a80; }
+  .row { margin-bottom: 10px; }
+  label { display: block; font-size: 11px; color: #8296a8; margin-bottom: 4px; }
+  select, input[type=range] { width: 100%; }
+  select { background: #1f2730; color: #e6e8ea; border: 1px solid #2a323c; border-radius: 6px; padding: 6px; font-size: 12px; }
+  input[type=file] { width: 100%; font-size: 11px; color: #9fb2c6; }
+  input[type=range] { accent-color: #3a9fd8; }
+  .btns { display: flex; gap: 6px; margin-top: 8px; }
+  button { flex: 1; padding: 8px 0; border-radius: 7px; border: none; cursor: pointer; font-size: 12px; font-weight: 600; }
+  .btn-main { background: #2e8b57; color: #fff; }
+  .btn-main:hover { background: #34a06a; }
+  .btn-play { background: #3a5a80; color: #fff; }
+  .btn-play:hover { background: #4a6f9a; }
+  .btn-off { background: #3a3440; color: #8f8fa8; }
+  .preview { margin-top: 12px; }
+  .preview img { width: 100%; border-radius: 8px; border: 1px solid #2a323c; display: block; }
+  .preview .cap { font-size: 11px; color: #8296a8; margin-top: 5px; word-break: break-all; }
+  .viz { text-align: center; }
+  .viz img { max-width: 100%; max-height: calc(100vh - 210px); border-radius: 8px; border: 1px solid #2a323c; }
+  .legend { display: flex; align-items: center; gap: 8px; justify-content: center; margin-top: 8px; font-size: 11px; color: #9fb2c6; }
+  .bar { width: 140px; height: 10px; border-radius: 5px; display: inline-block; border: 1px solid #2a323c; }
+  .note { font-size: 11px; color: #6f8296; margin-top: 8px; line-height: 1.5; }
+  .meta { font-size: 11px; color: #9fb2c6; margin-top: 8px; text-align: left; background: #101418; border-radius: 6px; padding: 8px; }
+  .meta b { color: #7fd0a0; }
+  .status { position: fixed; bottom: 0; left: 0; right: 0; background: #101418; border-top: 1px solid #2a323c;
+            padding: 6px 18px; font-size: 12px; color: #9fb2c6; }
+  .status.err { color: #ff7a7a; }
+  .hidden { display: none !important; }
+  .thumb { display: inline-block; margin-top: 6px; }
+  .thumb img { width: 72px; border-radius: 6px; border: 1px solid #2a323c; }
+  .thumb span { font-size: 10px; color: #8296a8; margin-left: 4px; vertical-align: top; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 260px 1fr; } .right { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<header><h1>riskocc_lite · LSS 三目 → 鸟瞰图<span>阶段2 · depth_bins=41 (4~45m)</span></h1></header>
+
+<div class="layout">
+  <div class="panel left">
+    <div class="tabs">
+      <div class="tab on" id="tabD" onclick="setTab('D')">数据集样本</div>
+      <div class="tab" id="tabU" onclick="setTab('U')">上传图片/视频</div>
+    </div>
+
+    <div id="viewD">
+      <div class="row">
+        <label>场景</label>
+        <select id="selScene" onchange="onScene()"></select>
+      </div>
+      <div class="row">
+        <label>帧 <span id="frameLbl">0 / 0</span></label>
+        <input type="range" id="frameSlide" min="1" max="1" value="1" oninput="onFrame()">
+      </div>
+      <div class="btns">
+        <button class="btn-main" onclick="processOne()">处理本帧</button>
+        <button class="btn-play" id="btnPlay" onclick="togglePlay()">▶ 播放</button>
+      </div>
+      <div class="preview hidden" id="previewD">
+        <img id="inputD" alt="三目输入">
+        <div class="cap" id="capD"></div>
+      </div>
+    </div>
+
+    <div id="viewU" class="hidden">
+      <div class="row">
+        <label>选择文件（图片或视频）</label>
+        <input type="file" id="fileU" accept="image/*,video/*" onchange="onFile()">
+      </div>
+      <div class="btns">
+        <button class="btn-main" onclick="processUpload(true)" id="btnProcU">处理</button>
+        <button class="btn-play" id="btnPlayU" onclick="toggleUploadPlay()">▶ 播放视频</button>
+      </div>
+      <div class="preview hidden" id="previewU">
+        <img id="inputU" alt="上传原图">
+        <div class="cap" id="capU"></div>
+        <video id="vidU" class="hidden"></video>
+        <canvas id="cvU" class="hidden"></canvas>
+      </div>
+      <div class="note">视频会逐帧抽帧（约 0.12s/帧）送给后台做单目 LSS（近似标定演示）；播放期间可随时暂停。</div>
+    </div>
+  </div>
+
+  <div class="panel viz">
+    <h2>中间 · LSS 处理后的鸟瞰图（软深度加权平均 BEV）</h2>
+    <img id="bevDepth" alt="LSS BEV 深度图">
+    <div class="legend">
+      <span>近</span><span class="bar" style="background:linear-gradient(90deg,#0000ff,#00ffff,#ffff00,#ff0000)"></span><span>远</span>
+      <span style="margin-left:10px;color:#6f8296">黑格 = 无相机投影点</span>
+    </div>
+    <div class="note">每个 BEV 格的颜色 = 该格所有软深度采样点的概率加权平均距离（米），体现 lift-splat 把图像特征抬升到 41 档深度后拼出的自车俯视图。</div>
+    <div class="meta" id="metaD"></div>
+  </div>
+
+  <div class="panel viz right">
+    <h2>右侧 · 处理后鸟瞰图（模型风险预测）</h2>
+    <img id="pred" alt="预测风险图">
+    <div class="legend">
+      <span>安全</span><span class="bar" style="background:linear-gradient(90deg,#ffffff,#ffbb66,#ff3300,#000000)"></span><span>危险</span>
+    </div>
+    <div class="note">三通道风险（静态/动态/地图）逐点取最大后的融合图，白=安全、黑=危险。该图为截图按 2%~98% 分位拉伸增强对比；蓝圈+箭头为自车。</div>
+    <div class="thumb hidden" id="gtBox">
+      <img id="gt" alt="GT">
+      <span>GT(标签)</span>
+    </div>
+
+    <h2 style="margin-top:18px">语义分割（红色=车辆 · 绿色=行人 · 黄色=两轮）</h2>
+    <img id="sem" alt="语义分割预测">
+    <div class="note">BEV 语义分割头输出：3 类占用概率叠加（每类独立 sigmoid）。有标注 GT 时同栏下方显示 GT 掩码与逐类 IoU。</div>
+    <div class="thumb hidden" id="gtSemBox">
+      <img id="semGt" alt="语义GT">
+      <span>语义GT(标注框)</span>
+    </div>
+  </div>
+</div>
+
+<div class="status" id="status">就绪</div>
+
+<script>
+"use strict";
+var scenes = [];
+var cur = { scene: 0, frame: 0 };   // frame 是 0-based
+var playing = false;
+var uploadPlaying = false;
+var uploadTimer = null;
+var nextFrame = 0;
+
+function $(id) { return document.getElementById(id); }
+function setStatus(t, err) { var s = $("status"); s.textContent = t; s.className = "status" + (err ? " err" : ""); }
+
+function setTab(k) {
+  $("tabD").className = "tab" + (k === "D" ? " on" : "");
+  $("tabU").className = "tab" + (k === "U" ? " on" : "");
+  $("viewD").className = k === "D" ? "" : "hidden";
+  $("viewU").className = k === "U" ? "" : "hidden";
+  if (k === "U") { stopPlay(); }
+}
+
+function sortScenes(a, b) { return a.name < b.name ? -1 : 1; }
+
+function loadScenes() {
+  fetch("/api/scenes").then(function (r) { return r.json(); }).then(function (j) {
+    if (j.error) { setStatus("加载场景失败: " + j.error, true); return; }
+    scenes = j.scenes; scenes.sort(sortScenes);
+    var sel = $("selScene");
+    sel.innerHTML = "";
+    for (var i = 0; i < scenes.length; i++) {
+      var o = document.createElement("option");
+      o.value = i; o.text = scenes[i].name + "（" + scenes[i].frames + " 帧）";
+      sel.appendChild(o);
+    }
+    onScene();
+    setStatus("就绪 · " + scenes.length + " 个场景");
+  }).catch(function (e) { setStatus("加载场景失败: " + e, true); });
+}
+
+function onScene() {
+  cur.scene = parseInt($("selScene").value, 10);
+  cur.frame = 0;
+  $("frameSlide").max = Math.max(1, scenes[cur.scene].frames);
+  $("frameSlide").value = 1;
+  updateFrameLbl();
+}
+
+function updateFrameLbl() {
+  $("frameLbl").textContent = (cur.frame + 1) + " / " + scenes[cur.scene].frames;
+}
+
+function onFrame() {
+  cur.frame = parseInt($("frameSlide").value, 10) - 1;
+  updateFrameLbl();
+}
+
+function sceneTok() { return scenes[cur.scene].toks[cur.frame]; }
+
+function showResult(res) {
+  $("bevDepth").src = "data:image/jpeg;base64," + res.bev_depth;
+  $("pred").src = "data:image/jpeg;base64," + res.pred;
+  if (res.sem && res.sem.length > 100) {
+    $("sem").src = "data:image/jpeg;base64," + res.sem;
+  }
+  if (res.sem_gt && res.sem_gt.length > 100) {
+    $("semGt").src = "data:image/jpeg;base64," + res.sem_gt;
+    $("gtSemBox").className = "thumb";
+  } else { $("gtSemBox").className = "thumb hidden"; }
+  if (res.input && res.input.length > 100) {
+    $("inputD").src = "data:image/jpeg;base64," + res.input;
+    $("capD").textContent = "三目输入（FRONT_LEFT / FRONT / FRONT_RIGHT）";
+    $("previewD").className = "preview";
+  }
+  if (res.gt && res.gt.length > 100) {
+    $("gt").src = "data:image/jpeg;base64," + res.gt;
+    $("gtBox").className = "thumb";
+  } else { $("gtBox").className = "thumb hidden"; }
+  var m = "预测均值 <b>" + res.pred_mean.toFixed(3) + "</b> · 峰值 <b>" + res.pred_max.toFixed(3) +
+          "</b> · BEV 深度覆盖 <b>" + (res.depth_coverage * 100).toFixed(1) + "%</b> · 耗时 <b>" +
+          res.ms.toFixed(0) + " ms</b>";
+  if (res.sem_iou) {
+    m += " · 语义IoU 车=<b>" + res.sem_iou[0].toFixed(2) + "</b> 人=<b>" + res.sem_iou[1].toFixed(2) + "</b> 轮=<b>" + res.sem_iou[2].toFixed(2) + "</b>";
+  }
+  if (res.tok) { m = res.tok + " · " + m; }
+  if (res.frame !== undefined) { m = "帧#" + res.frame + " · " + m; }
+  $("metaD").innerHTML = m;
+}
+
+function processOne() {
+  stopPlay();
+  if (!scenes.length) { return; }
+  var tok = sceneTok();
+  setStatus("处理 " + scenes[cur.scene].name + " / " + tok + " …");
+  fetch("/api/process", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scene: scenes[cur.scene].name, tok: tok })
+  }).then(function (r) { return r.json(); }).then(function (res) {
+    if (res.error) { setStatus("处理失败: " + res.error, true); return; }
+    showResult(res);
+    setStatus("完成 · " + scenes[cur.scene].name + " / " + tok + " · " + res.ms.toFixed(0) + " ms");
+  }).catch(function (e) { setStatus("请求失败: " + e, true); });
+}
+
+function togglePlay() {
+  if (playing) { stopPlay(); return; }
+  playing = true;
+  $("btnPlay").textContent = "⏸ 暂停";
+  setStatus("播放中 …");
+  stepPlay();
+}
+
+function stopPlay() {
+  playing = false;
+  $("btnPlay").textContent = "▶ 播放";
+}
+
+function stepPlay() {
+  if (!playing) { return; }
+  var sc = scenes[cur.scene];
+  var tok = sc.toks[cur.frame];
+  fetch("/api/process", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scene: sc.name, tok: tok })
+  }).then(function (r) { return r.json(); }).then(function (res) {
+    if (!playing) { return; }
+    if (res.error) { setStatus("处理失败: " + res.error, true); stopPlay(); return; }
+    showResult(res);
+    cur.frame = (cur.frame + 1) % sc.frames;
+    $("frameSlide").value = cur.frame + 1;
+    updateFrameLbl();
+    setTimeout(stepPlay, 40);
+  }).catch(function (e) { setStatus("请求失败: " + e, true); stopPlay(); });
+}
+
+// ---- 上传模式 ----
+function onFile() {
+  var f = $("fileU").files[0];
+  if (!f) { return; }
+  $("capU").textContent = f.name;
+  if (f.type.indexOf("video") >= 0) {
+    var u = $("vidU");
+    u.src = URL.createObjectURL(f);
+    $("cvU").width = 448; $("cvU").height = 256;
+    setStatus("已选择视频 " + f.name + "，可点「处理」取当前帧或「播放视频」逐帧");
+    return;
+  }
+  var rd = new FileReader();
+  rd.onload = function () { $("inputU").src = rd.result; $("previewU").className = "preview"; };
+  rd.readAsDataURL(f);
+  processUpload(false);
+}
+
+function grabFrame() {
+  var u = $("vidU");
+  if (u.readyState < 2) { return null; }
+  var cv = $("cvU");
+  var ctx = cv.getContext("2d");
+  ctx.drawImage(u, 0, 0, 448, 256);
+  return cv.toDataURL("image/jpeg", 0.85).split(",")[1];
+}
+
+function processUpload(fromClick) {
+  var f = $("fileU").files[0];
+  if (!f) { setStatus("请先选择图片或视频", true); return; }
+  var b64 = null;
+  if (f.type.indexOf("video") >= 0) {
+    b64 = grabFrame();
+    if (!b64) { setStatus("视频尚未就绪，稍后重试", true); return; }
+  } else {
+    var rd = new FileReader();
+    rd.onload = function () {
+      var s = rd.result.split(",")[1];
+      $("inputU").src = rd.result;
+      $("previewU").className = "preview";
+      sendUpload(s, fromClick ? 0 : -1);
+    };
+    rd.readAsDataURL(f);
+    return;
+  }
+  sendUpload(b64, -1);
+}
+
+function sendUpload(b64, frame) {
+  setStatus("处理上传帧" + (frame >= 0 ? " #" + frame : "") + " …");
+  fetch("/api/upload", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image: b64, frame: frame < 0 ? 0 : frame })
+  }).then(function (r) { return r.json(); }).then(function (res) {
+    if (res.error) { setStatus("处理失败: " + res.error, true); stopUploadPlay(); return; }
+    showResult(res);
+    if (!uploadPlaying) { setStatus("完成 · 上传帧 · " + res.ms.toFixed(0) + " ms"); }
+  }).catch(function (e) { setStatus("请求失败: " + e, true); stopUploadPlay(); });
+}
+
+function toggleUploadPlay() {
+  if (uploadPlaying) { stopUploadPlay(); return; }
+  var f = $("fileU").files[0];
+  if (!f || f.type.indexOf("video") < 0) { setStatus("请选择视频文件", true); return; }
+  var u = $("vidU");
+  if (u.readyState < 2) { setStatus("视频加载中，请稍候", true); return; }
+  uploadPlaying = true;
+  $("btnPlayU").textContent = "⏸ 暂停";
+  u.play();
+  setStatus("逐帧处理视频 …");
+  uploadTimer = setInterval(uploadStep, 130);
+}
+
+function uploadStep() {
+  if (!uploadPlaying) { return; }
+  var b64 = grabFrame();
+  if (b64) {
+    nextFrame += 1;
+    sendUpload(b64, nextFrame);
+  }
+}
+
+function stopUploadPlay() {
+  uploadPlaying = false;
+  if (uploadTimer) { clearInterval(uploadTimer); uploadTimer = null; }
+  var u = $("vidU"); if (u) { u.pause(); }
+  $("btnPlayU").textContent = "▶ 播放视频";
+}
+
+loadScenes();
+</script>
+</body>
+</html>

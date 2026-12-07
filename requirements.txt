@@ -1,0 +1,10 @@
+# RiskOcc4D-Lite 依赖
+torch>=2.0
+torchvision>=0.15
+numpy>=1.24
+matplotlib>=3.6
+Pillow>=10.0
+scipy>=1.10
+pyquaternion>=0.9.9
+# 仅当使用真实 nuScenes-mini 数据时需要：
+nuscenes-devkit>=1.1.10

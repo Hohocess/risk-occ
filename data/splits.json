@@ -1,0 +1,15 @@
+{
+  "train": [
+    "syn_car_brake",
+    "syn_slow_car",
+    "syn_bike_brake",
+    "syn_ped_lane",
+    "syn_truck_side",
+    "syn_cross_early",
+    "syn_ped_away"
+  ],
+  "val": [
+    "syn_car_fast_ahead",
+    "syn_bus_far"
+  ]
+}

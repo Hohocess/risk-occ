@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+# data/ 必须进仓库:其他电脑需要标注与合成数据才能训练
+checkpoints/
+outputs/
+.ipynb_checkpoints/
+.DS_Store
