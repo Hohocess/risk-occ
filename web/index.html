@@ -128,6 +128,14 @@
       <img id="semGt" alt="语义GT">
       <span>语义GT(标注框)</span>
     </div>
+
+    <h2 style="margin-top:18px">语义贴图（预测 · 语义识别 → 按实例贴图渲染）</h2>
+    <img id="semTex" alt="语义贴图(预测)">
+    <div class="note">把语义分割结果实例化（连通域 → 朝向/尺寸/类别估计），按实例尺寸与朝向在沥青俯视图上摆放对应类别的贴图（轿车/公交/卡车/行人/自行车/摩托）。有标注 GT 时下方显示按真实标注框摆放的贴图（青色箭头 = 速度）。</div>
+    <div class="thumb hidden" id="semTexGtBox">
+      <img id="semTexGt" alt="语义贴图GT">
+      <span>贴图GT(标注框)</span>
+    </div>
   </div>
 </div>
 
@@ -200,6 +208,13 @@ function showResult(res) {
     $("semGt").src = "data:image/jpeg;base64," + res.sem_gt;
     $("gtSemBox").className = "thumb";
   } else { $("gtSemBox").className = "thumb hidden"; }
+  if (res.sem_tex && res.sem_tex.length > 100) {
+    $("semTex").src = "data:image/jpeg;base64," + res.sem_tex;
+  }
+  if (res.sem_tex_gt && res.sem_tex_gt.length > 100) {
+    $("semTexGt").src = "data:image/jpeg;base64," + res.sem_tex_gt;
+    $("semTexGtBox").className = "thumb";
+  } else { $("semTexGtBox").className = "thumb hidden"; }
   if (res.input && res.input.length > 100) {
     $("inputD").src = "data:image/jpeg;base64," + res.input;
     $("capD").textContent = "三目输入（FRONT_LEFT / FRONT / FRONT_RIGHT）";

@@ -207,6 +207,201 @@ def sem_ious(pred_prob: np.ndarray, gt: np.ndarray) -> list:
     return out
 
 
+# ---------------------------------------------------------------------------
+# 语义贴图渲染: 把 BEV 语义/GT 标注实例化成带朝向与尺寸的框, 贴上俯视贴图
+# 贴图约定: 素材车头朝画面上方(除 bus 横向, _TEX_HEAD_FIX 内校正);
+# 目标方向 yaw(弧度, 车头沿 (cos yaw, sin yaw) 于自车系, x+ 右 / y+ 前=图上),
+# 图像旋转角 theta = deg(yaw) - 90 (PIL 逆时针为正; 实测 rotate(+90) 上->左)。
+# ---------------------------------------------------------------------------
+_TEX_DIR = os.path.join(ROOT, "docs", "bev_textures")
+_TEX_CACHE = {}
+_TEX_CAT_FILE = {
+    0: "02_car_final.png", 1: "03_bus_final.png", 2: "04_truck_final.png",
+    3: "05_trailer_final.png", 4: "06_pedestrian_final.png",
+    5: "07_bicycle_final.png", 6: "08_motorcycle_final.png",
+}
+_TEX_HEAD_FIX = {"03_bus_final.png": -90.0}   # 横向贴图 -> 车头朝上(bus 车头朝左实测)
+_TEX_ASPHALT = "01_asphalt_background_final.png"
+_TEX_EGO_R = 0.45    # 自车半径(米)
+
+
+def _load_tex(name: str) -> Image.Image:
+    """载入并缓存贴图: alpha>200 裁剪至内容 bbox, 并按需要转到车头朝上。"""
+    if name not in _TEX_CACHE:
+        p = os.path.join(_TEX_DIR, name)
+        if not os.path.exists(p):
+            return None
+        im = Image.open(p).convert("RGBA")
+        a = np.asarray(im)[..., 3]
+        ys, xs = np.nonzero(a > 200)
+        if len(xs) > 0:
+            im = im.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
+        fix = _TEX_HEAD_FIX.get(name, 0.0)
+        if fix:
+            im = im.rotate(fix, expand=True, resample=Image.BICUBIC)
+        _TEX_CACHE[name] = im
+    return _TEX_CACHE[name]
+
+
+def _tex_pick(cat: int, l: float, w: float) -> str:
+    """语义类别 + 实例尺寸 -> 贴图文件名(车辆按长度细分 car/bus/truck)。"""
+    if cat == 4:
+        return _TEX_CAT_FILE[4]
+    if cat == 5:
+        return _TEX_CAT_FILE[5]
+    if cat == 6:
+        return _TEX_CAT_FILE[6]
+    if l > 8.5:
+        return _TEX_CAT_FILE[1] if w > 2.4 else _TEX_CAT_FILE[2]
+    if l > 6.5:
+        return _TEX_CAT_FILE[2]
+    return _TEX_CAT_FILE[0]
+
+
+def _components(mask: np.ndarray, min_px: int = 4):
+    """二值掩码 (N,N) -> 每连通域 (rows, cols) 数组列表(4-邻接 BFS)。"""
+    m = (np.asarray(mask) > 0)
+    out = []
+    rs, cs = np.nonzero(m)
+    for r0, c0 in zip(rs.tolist(), cs.tolist()):
+        if not m[r0, c0]:
+            continue
+        comp_r, comp_c = [], []
+        stack = [(r0, c0)]
+        m[r0, c0] = False
+        while stack:
+            r, c = stack.pop()
+            comp_r.append(r)
+            comp_c.append(c)
+            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                rr, cc = r + dr, c + dc
+                if 0 <= rr < m.shape[0] and 0 <= cc < m.shape[1] and m[rr, cc]:
+                    m[rr, cc] = False
+                    stack.append((rr, cc))
+        if len(comp_r) >= min_px:
+            out.append((np.asarray(comp_r), np.asarray(comp_c)))
+    return out
+
+
+def _instances_from_sem(probs: np.ndarray, thresh: float = 0.5):
+    """语义概率 (C,N,N) -> 实例列表 [(cat, cx_ego, cy_ego, l_m, w_m, yaw)]。
+
+    每类阈值取连通域; 质心=像素平均(经 GRID 转自车系), 主朝向=协方差主轴,
+    车头取主轴指向"远离自车中心"的一端(行驶方向启发), 尺寸=沿/垂直主轴投影范围。
+    """
+    scale = 60.0 / N
+    insts = []
+    for cat in range(probs.shape[0]):
+        for rs, cs in _components(probs[cat] > thresh):
+            r0, c0 = rs.mean(), cs.mean()
+            x, y = GRID.grid_to_ego(np.array([r0]), np.array([c0]))
+            cx, cy = float(x[0]), float(y[0])
+            dr = rs - r0
+            dc = cs - c0
+            cov = np.cov(np.stack([dr, dc]), rowvar=True) if len(rs) > 1 else np.eye(2)
+            wv, v = np.linalg.eigh(cov)
+            u = v[:, int(np.argmax(wv))]                       # 主轴 (dr, dc) 单位
+            proj = dr * u[0] + dc * u[1]                       # 沿主轴投影
+            orth = dr * u[1] - dc * u[0]                       # 垂直投影
+            l_px = float(proj.max() - proj.min()) + 1.0
+            w_px = float(orth.max() - orth.min()) + 1.0
+            if l_px <= 0 or w_px <= 0:
+                continue
+            # 车头 = 主轴指向远离自车的方向
+            if u[0] * cx + u[1] * (-cy) < 0:
+                u = -u
+            yaw = float(np.arctan2(u[1], u[0]))                # ego 系 (x=dc, y=-dr)
+            l_m = max(l_px * 0.6, 0.8)
+            w_m = max(w_px * 0.6, 0.5)
+            insts.append((cat, cx, cy, l_m, w_m, yaw))
+    return insts
+
+
+def _vel_instances(scene: str, tok: str):
+    """GT 标注 -> (insts, vel) ; vel: 每实例 (vx, vy, |v|) 自车系。"""
+    ap = os.path.join(ROOT, "data", "annotations", scene, tok + ".npz")
+    if not os.path.exists(ap):
+        return None, None
+    d = np.load(ap, allow_pickle=True)
+    ann = filter_boxes({"boxes": np.asarray(d["boxes"], dtype=np.float64).reshape(-1, 5),
+                        "cats": d["cats"],
+                        "vel_ego": np.asarray(d["vel_ego"], dtype=np.float64).reshape(-1, 2)},
+                       GRID.half_range)
+    insts = []
+    vel = []
+    for box, cat, vv in zip(ann["boxes"], ann["cats"], ann["vel_ego"]):
+        cx, cy, yaw, l, w = float(box[0]), float(box[1]), float(box[2]), float(box[3]), float(box[4])
+        insts.append((int(cat), cx, cy, l, w, yaw))
+        vel.append((float(vv[0]), float(vv[1]), float(np.hypot(*vv))))
+    return insts, vel
+
+
+def _ego_to_px(x: float, y: float, size: int):
+    s = size / 60.0
+    return (x + 30.0) * s, (30.0 - y) * s
+
+
+def render_tex_bev(insts, size: int = 560, vel=None) -> Image.Image:
+    """实例 [(cat,cx,cy,l,w,yaw)] -> 沥青底 + 贴图 BEV 图。vel 可选 [(vx,vy,|v|)]。"""
+    base_im = _load_tex(_TEX_ASPHALT)
+    if base_im is not None:
+        base = base_im.convert("RGB").resize((size, size), Image.LANCZOS)
+    else:
+        base = Image.new("RGB", (size, size), (77, 77, 80))
+    s = size / 60.0
+    d = ImageDraw.Draw(base)
+    # 10m 网格(60m BEV -> 每 1/6)
+    for k in range(1, 6):
+        px = int(k * size / 6.0)
+        d.line([(px, 0), (px, size)], fill=(165, 165, 168), width=1)
+        d.line([(0, px), (size, px)], fill=(165, 165, 168), width=1)
+    for (cat, cx, cy, l, w, yaw) in insts:
+        name = _tex_pick(cat, l, w)
+        tex = _load_tex(name)
+        if tex is None:
+            continue
+        l_px = max(3.0, l * s)
+        w_px = max(2.0, w * s)
+        tex = tex.resize((int(round(w_px)), int(round(l_px))), Image.LANCZOS)
+        tex = tex.rotate(float(np.degrees(yaw)) - 90.0, expand=True, resample=Image.BICUBIC)
+        px, py = _ego_to_px(cx, cy, size)
+        base.paste(tex, (int(round(px - tex.width / 2.0)), int(round(py - tex.height / 2.0))), tex)
+    # 速度箭头(青色), GT 模式
+    if vel:
+        for (vx, vy, vm), (cat, cx, cy, l, w, yaw) in zip(vel, insts):
+            if vm < 1e-3:
+                continue
+            px, py = _ego_to_px(cx + vx * 0.25, cy + vy * 0.25, size)
+            ex, ey = _ego_to_px(cx + vx, cy + vy, size)
+            ln = max(6.0, min(60.0, vm * s * 0.55))
+            ux, uy = (ex - px) / max(np.hypot(ex - px, ey - py), 1e-6), (ey - py) / max(np.hypot(ex - px, ey - py), 1e-6)
+            ax, ay = px + ux * ln, py + uy * ln
+            d.line([(px, py), (ax, ay)], fill=(0, 229, 238), width=3)
+            d.polygon([(ax, ay), (ax - 6.0 * ux + 3.0 * uy, ay - 6.0 * uy - 3.0 * ux),
+                       (ax - 6.0 * ux - 3.0 * uy, ay - 6.0 * uy + 3.0 * ux)], fill=(0, 229, 238))
+    # 自车
+    r = max(5.0, _TEX_EGO_R * s)
+    px, py = _ego_to_px(0.0, 0.0, size)
+    ln = r * 1.6
+    d.ellipse([px - r, py - r, px + r, py + r], outline=(30, 144, 255), width=3)
+    d.line([(px, py), (px + ln, py)], fill=(30, 144, 255), width=3)
+    d.polygon([(px + ln, py), (px + ln - 6, py - 4), (px + ln - 6, py + 4)], fill=(30, 144, 255))
+    return base
+
+
+def render_sem_texture(probs: np.ndarray, size: int = 560) -> Image.Image:
+    """预测语义概率 -> 实例化 -> 贴图 BEV(无 GT 速度箭头)。"""
+    return render_tex_bev(_instances_from_sem(probs), size)
+
+
+def render_sem_texture_gt(scene: str, tok: str, size: int = 560) -> Image.Image:
+    """GT 标注 boxes/cats -> 贴图 BEV(含速度箭头)。"""
+    insts, vel = _vel_instances(scene, tok)
+    if insts is None:
+        return None
+    return render_tex_bev(insts, size, vel=vel)
+
+
 def render_input_trio(images: np.ndarray) -> Image.Image:
     """images: (C,3,H,W) 归一化 -> 三目横向拼接原图。"""
     mean = np.asarray(CFG.data.img_mean, dtype=np.float32)
@@ -332,9 +527,13 @@ def process_sample(scene: str, tok: str, ckpt: str):
         "pred": b64jpeg(render_risk(risk)),
         "gt": b64jpeg(render_risk(gt, size=420)) if gt is not None else "",
     }
+    st = render_sem_texture_gt(scene, tok)          # GT 贴图与模型无关(有标注即画)
+    if st is not None:
+        out["sem_tex_gt"] = b64jpeg(st)
     if getattr(model, "has_sem", False):
         sem_probs = torch.sigmoid(sem_logits[0]).numpy()          # (3,N,N)
         out["sem"] = b64jpeg(render_sem(sem_probs))
+        out["sem_tex"] = b64jpeg(render_sem_texture(sem_probs))
         sg = sem_gt_for(scene, tok, model.sem_classes)
         if sg is not None:
             out["sem_gt"] = b64jpeg(render_sem_gt(sg))
@@ -393,7 +592,7 @@ def process_upload(image_b64: str, ckpt: str, frame: int = 0):
     ms = (time.time() - t0) * 1000.0
     buf = io.BytesIO()
     raw.save(buf, "JPEG", quality=88)
-    return {
+    out = {
         "frame": frame, "ms": ms,
         "pred_mean": float(risk.mean()), "pred_max": float(risk.max()),
         "depth_coverage": cov,
@@ -403,7 +602,9 @@ def process_upload(image_b64: str, ckpt: str, frame: int = 0):
         "gt": "",
     }
     if getattr(model, "has_sem", False):
-        out["sem"] = b64jpeg(render_sem(torch.sigmoid(sem_logits[0]).numpy()))
+        sem_probs = torch.sigmoid(sem_logits[0]).numpy()
+        out["sem"] = b64jpeg(render_sem(sem_probs))
+        out["sem_tex"] = b64jpeg(render_sem_texture(sem_probs))
     return out
 
 
