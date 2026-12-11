@@ -6,3 +6,7 @@ checkpoints/
 outputs/
 .ipynb_checkpoints/
 .DS_Store
+torchinductor_*/
+*.tmp
+/scenes.json
+
